@@ -16,7 +16,12 @@ fi
 # Wait a moment for sinks to become active
 sleep 0.5
 
-MENU="dmenu -i "
+# dmenu is X11-only; fuzzel provides the same stdin/stdout menu on Wayland
+if [ -n "$WAYLAND_DISPLAY" ]; then
+  MENU="fuzzel --dmenu"
+else
+  MENU="dmenu -i"
+fi
 
 # Create associative array to map descriptions to sink names
 declare -A sink_map

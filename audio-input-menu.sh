@@ -1,7 +1,12 @@
 #!/bin/bash
 
 
-MENU="dmenu -i"
+# dmenu is X11-only; fuzzel provides the same stdin/stdout menu on Wayland
+if [ -n "$WAYLAND_DISPLAY" ]; then
+  MENU="fuzzel --dmenu"
+else
+  MENU="dmenu -i"
+fi
 
 # Create associative array to map descriptions to source names
 declare -A source_map
