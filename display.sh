@@ -1,68 +1,68 @@
 #!/bin/bash
 # display.sh - i3 + dmenu display switcher
-# Office: laptop HDMI direct.  Home: Thunderbolt dock.
+# Handles: laptop panel, 4K monitor (144 DPI), 1080p external (96 DPI)
 
 INTERNAL_OUTPUT="eDP-1"
 WALLPAPER="$HOME/Pictures/wallpaper.jpg"
 DMENU_FONT="DejaVu Sans Mono-14"
 
-DPI_EXTERNAL=144 # 27" 4K
-DPI_INTERNAL=96  # adjust to taste for the laptop panel
+DPI_HIDPI=144      # 27" 4K monitor
+DPI_NORMAL=96      # laptop panel and 1080p external
 
 # Detect whichever external output is actually connected.
-# Matches HDMI-1, DP-1, DVI-1, VGA-1 etc. and ignores "disconnected".
-EXTERNAL_OUTPUT=$(xrandr | grep -E '^(HDMI|DP|DVI|VGA)[^ ]* connected' |
-        head -n1 | cut -d' ' -f1)
+EXTERNAL_OUTPUT=$(xrandr | grep -E '^(HDMI|DP|DVI|VGA)[^ ]* connected' \
+                  | head -n1 | cut -d' ' -f1)
 
-choices="Laptop\nExternal 4K30 (sharp)\nExternal 1440p60 (smooth)\nDual\nClone"
+# Decide the right DPI for the connected external by checking whether it
+# advertises a 4K (3840-wide) mode. 4K panel -> hidpi; otherwise normal.
+external_dpi() {
+    if [ -n "$EXTERNAL_OUTPUT" ] && \
+       xrandr | grep -A20 "^$EXTERNAL_OUTPUT connected" | grep -q '3840x2160'; then
+        echo "$DPI_HIDPI"
+    else
+        echo "$DPI_NORMAL"
+    fi
+}
+
+choices="Laptop\nExternal\nDual\nClone"
 chosen=$(echo -e "$choices" | dmenu -i -fn "$DMENU_FONT")
 
 set_dpi() {
-        echo "Xft.dpi: $1" | xrdb -merge
+    echo "Xft.dpi: $1" | xrdb -merge
 }
 
 refresh_desktop() {
-        [ -f "$WALLPAPER" ] && feh --bg-fill "$WALLPAPER"
-        i3-msg restart >/dev/null 2>&1
+    [ -f "$WALLPAPER" ] && feh --bg-fill "$WALLPAPER"
+    i3-msg restart >/dev/null 2>&1
 }
 
 if [ -z "$EXTERNAL_OUTPUT" ] && [ "$chosen" != "Laptop" ]; then
-        notify-send "display.sh" "No external display detected"
-        exit 1
+    notify-send "display.sh" "No external display detected"
+    exit 1
 fi
 
 case "$chosen" in
-"External 4K30 (sharp)")
+    External)
         xrandr --output "$INTERNAL_OUTPUT" --off \
-                --output "$EXTERNAL_OUTPUT" --mode 3840x2160 --rate 30 --primary
-        set_dpi $DPI_EXTERNAL
-        ;;
+               --output "$EXTERNAL_OUTPUT" --auto --primary
+        set_dpi "$(external_dpi)" ;;
 
-"External 1440p60 (smooth)")
-        xrandr --output "$INTERNAL_OUTPUT" --off \
-                --output "$EXTERNAL_OUTPUT" --mode 2560x1440 --rate 60 --primary
-        set_dpi 96
-        ;;
-
-Laptop)
+    Laptop)
         xrandr --output "$INTERNAL_OUTPUT" --auto --primary \
-                --output "$EXTERNAL_OUTPUT" --off
-        set_dpi $DPI_INTERNAL
-        ;;
+               --output "$EXTERNAL_OUTPUT" --off
+        set_dpi "$DPI_NORMAL" ;;
 
-Clone)
+    Clone)
         xrandr --output "$INTERNAL_OUTPUT" --auto \
-                --output "$EXTERNAL_OUTPUT" --auto --same-as "$INTERNAL_OUTPUT"
-        set_dpi $DPI_INTERNAL
-        ;;
+               --output "$EXTERNAL_OUTPUT" --auto --same-as "$INTERNAL_OUTPUT"
+        set_dpi "$DPI_NORMAL" ;;
 
-Dual)
+    Dual)
         xrandr --output "$INTERNAL_OUTPUT" --auto \
-                --output "$EXTERNAL_OUTPUT" --auto --right-of "$INTERNAL_OUTPUT" --primary
-        set_dpi $DPI_INTERNAL
-        ;;
+               --output "$EXTERNAL_OUTPUT" --auto --right-of "$INTERNAL_OUTPUT" --primary
+        set_dpi "$DPI_NORMAL" ;;
 
-*) exit 0 ;;
+    *) exit 0 ;;
 esac
 
 refresh_desktop
