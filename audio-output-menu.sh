@@ -1,64 +1,77 @@
 #!/bin/bash
-
-#This is supposed to work with pactl and demenu
-
-# Get current default sink and card name
-CURRENT_SINK=$(pactl info | grep 'Default Sink:' | awk -F': ' '{print $2}')
-CARD_NAME=$(pactl list short cards | grep pci | awk '{print $2}')
-
-# Switch profile first to make sure all sinks become active
-if echo "$CURRENT_SINK" | grep -qi "hdmi"; then
-    pactl set-card-profile "$CARD_NAME" output:analog-stereo || true
-else
-    pactl set-card-profile "$CARD_NAME" output:hdmi-stereo || true
-fi
-
-# Wait a moment for sinks to become active
-sleep 0.5
+# Pick the default audio output from a menu. PipeWire-native: reads the graph
+# with pw-dump, switches with wpctl, moves running streams with pw-metadata.
+set -euo pipefail
 
 # dmenu is X11-only; fuzzel provides the same stdin/stdout menu on Wayland
-if [ -n "$WAYLAND_DISPLAY" ]; then
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
   MENU="fuzzel --dmenu"
 else
   MENU="dmenu -i"
 fi
 
-# Create associative array to map descriptions to sink names
-declare -A sink_map
+dump=$(pw-dump)
 
-# Get sink indexes
-mapfile -t sinks < <(pactl list sinks short | awk '{print $1}')
+current_sink=$(jq -r '.[]
+  | select(.type == "PipeWire:Interface:Metadata" and .props["metadata.name"] == "default")
+  | .metadata[] | select(.key == "default.audio.sink") | .value.name' <<<"$dump")
+
+# The onboard (PCI) card exposes either its analog or its HDMI outputs depending
+# on the active profile; switch to the other profile so its sinks appear.
+card_id=$(jq -r 'first(.[]
+  | select(.type == "PipeWire:Interface:Device"
+           and (.info.props["device.name"] // "" | test("pci"))))
+  | .id' <<<"$dump")
+
+if echo "$current_sink" | grep -qi "hdmi"; then
+  want_profile="output:analog-stereo"
+else
+  want_profile="output:hdmi-stereo"
+fi
+
+if [ -n "$card_id" ]; then
+  # wpctl set-profile takes a profile index, not a name
+  profile_index=$(jq -r --argjson id "$card_id" --arg p "$want_profile" '.[]
+    | select(.id == $id) | .info.params.EnumProfile[]?
+    | select(.name == $p) | .index' <<<"$dump")
+  if [ -n "$profile_index" ]; then
+    wpctl set-profile "$card_id" "$profile_index"
+    # Wait for the new sinks to appear, then re-read the graph
+    sleep 0.5
+    dump=$(pw-dump)
+  else
+    echo "audio-output-menu: profile $want_profile not found on device $card_id" >&2
+  fi
+fi
+
+declare -A sink_id sink_name
 menu_items=()
+while IFS=$'\t' read -r id name desc; do
+  sink_id["$desc"]=$id
+  sink_name["$desc"]=$name
+  menu_items+=("$desc")
+done < <(jq -r '.[]
+  | select(.type == "PipeWire:Interface:Node" and .info.props["media.class"] == "Audio/Sink")
+  | [.id, .info.props["node.name"], (.info.props["node.description"] // .info.props["node.name"])]
+  | @tsv' <<<"$dump")
 
-for sink_index in "${sinks[@]}"; do
-  sink_block=$(pactl list sinks | awk -v idx="$sink_index" '
-    $0 ~ "Sink #"idx {found=1}
-    found && /Name:/ {name=$2}
-    found && /Description:/ {desc = substr($0, index($0, $2)); print name; print desc; exit}
-  ')
+if [ ${#menu_items[@]} -eq 0 ]; then
+  echo "audio-output-menu: pw-dump listed no Audio/Sink nodes" >&2
+  exit 1
+fi
 
-  sink_name=$(echo "$sink_block" | sed -n '1p')
-  sink_desc=$(echo "$sink_block" | sed -n '2p')
-
-  sink_map["$sink_desc"]="$sink_name"
-  menu_items+=("$sink_desc")
-done
-
-# Show menu
-choice=$(printf '%s\n' "${menu_items[@]}" | $MENU)
-
+choice=$(printf '%s\n' "${menu_items[@]}" | $MENU) || exit 1
 [ -z "$choice" ] && exit 1
 
-sink_name="${sink_map[$choice]}"
+wpctl set-default "${sink_id[$choice]}"
 
-# Set as default sink
-pactl set-default-sink "$sink_name"
+# Streams without a target already follow the new default, but streams pinned
+# to another sink (e.g. moved earlier) do not; point every stream at it.
+jq -r '.[]
+  | select(.type == "PipeWire:Interface:Node" and .info.props["media.class"] == "Stream/Output/Audio")
+  | .id' <<<"$dump" |
+  while read -r stream_id; do
+    pw-metadata -n default "$stream_id" target.object "${sink_name[$choice]}" Spa:String >/dev/null
+  done
 
-# Move all existing streams
-pactl list short sink-inputs | while read -r stream; do
-  stream_id=$(echo "$stream" | cut -f1)
-  pactl move-sink-input "$stream_id" "$sink_name"
-done
-
-# Notify
 dunstify "Audio Output Switched $choice"
